@@ -162,6 +162,8 @@ Every argument and flag of the resolved command is set, so a script never sees a
 
 On Windows the injected names are also appended to `WSLENV`, because the `bash` on `PATH` is often the WSL launcher and it forwards nothing else. The name `WSLENV` is therefore reserved.
 
+Forwarding is not enough for a script there. WSL sets some variables itself for every program it starts, and its value wins over a forwarded one: `NAME` is the computer's name, and `USER`, `LOGNAME`, `HOME`, `SHELL`, and `WSL_DISTRO_NAME` are its own too. A command with `(NAME)` in its heading would give its script the computer's name. So under that launcher `yio` also sets every variable in the script itself, with one `export` statement on the script's first line, where the assignment of a `[...NAME]` list goes on every platform. The line numbers in bash's error messages still match the code block. Which names WSL takes is for WSL to say, so this is done for all of them. A bash plugin is a file that bash runs as it is; its variables are only forwarded, and are all `YIO_` ones, which WSL leaves alone.
+
 ### Variable names
 
 Names are injected exactly as written, but Windows treats environment variable names as case-insensitive, so `Name` and `NAME` would silently become one variable there. To keep a `yio.md` behaving the same on every platform, the loader rejects, on every platform:

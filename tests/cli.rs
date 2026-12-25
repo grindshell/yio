@@ -129,6 +129,26 @@ fn values_reach_a_script_exactly_as_typed() {
 }
 
 #[test]
+fn a_variable_keeps_its_value_whatever_it_is_called() {
+    if !bash_works() {
+        return;
+    }
+    let scratch = Scratch::new("taken-names");
+    // WSL sets each of these itself for every program it starts, and its
+    // value used to win there: `(NAME)` gave the script the computer's
+    // name. The second line is what a program the script starts sees.
+    scratch.write(
+        "yio.md",
+        "## show (NAME) (USER) (LOGNAME)\n\n**FLAGS**\n- WSL_DISTRO_NAME\n  - flags: --distro\n\n\
+         ```\nprintf '<%s>' \"$NAME\" \"$USER\" \"$LOGNAME\" \"$WSL_DISTRO_NAME\"\necho\n\
+         bash -c 'printf \"<%s>\" \"$NAME\" \"$USER\" \"$LOGNAME\" \"$WSL_DISTRO_NAME\"'\n```\n",
+    );
+    let ran = scratch.yio_with(&["show", "it's \"me\"", "two words", "$HOME", "--distro", "a\\b"]);
+    let line = "<it's \"me\"><two words><$HOME><a\\b>";
+    assert_eq!((ran.stdout.as_str(), ran.code), (format!("{line}\n{line}").as_str(), 0), "{ran:?}");
+}
+
+#[test]
 fn a_script_runs_in_the_directory_of_its_yio_md() {
     if !bash_works() {
         return;

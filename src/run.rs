@@ -118,6 +118,20 @@ pub fn array(name: &str, values: &[String]) -> String {
     format!("{name}=({})", words.join(" "))
 }
 
+/// The bash statement that gives each variable of `env` its value and
+/// exports it, or nothing when there are no variables.
+///
+/// This is how the variables reach a script under the WSL launcher. See
+/// `wsl::stated`.
+#[cfg(any(windows, test))]
+fn exports(env: &[(&str, String)]) -> Option<String> {
+    if env.is_empty() {
+        return None;
+    }
+    let words: Vec<String> = env.iter().map(|(name, value)| format!("{name}={}", quote(value))).collect();
+    Some(format!("export {}", words.join(" ")))
+}
+
 /// `text` as a single-quoted POSIX shell word, which the shell takes
 /// literally whatever it contains.
 pub fn quote(text: &str) -> String {
@@ -148,6 +162,15 @@ struct Prepared {
 fn command(script: Script, env: &[(&str, String)], dir: Option<&Path>) -> Result<Prepared, String> {
     let bash = bash();
     let mut process = Process::new(&bash);
+    // Under the WSL launcher the variables are written into the script.
+    #[cfg(windows)]
+    let stated = wsl::stated(&bash, script, env);
+    #[cfg(windows)]
+    let script = match (&stated, script) {
+        (Some(text), Script::Text(_)) => Script::Text(text),
+        (Some(text), Script::Named(_, name, args)) => Script::Named(text, name, args),
+        _ => script,
+    };
     let temp = pass_script(&mut process, &bash, script)
         .map_err(|error| format!("the script is too long to hand to bash, and could not be written to a file for it: {error}"))?;
     if let Some(dir) = dir {
@@ -590,7 +613,7 @@ mod wsl {
     use std::path::Path;
     use std::process::Command as Process;
 
-    use super::quote;
+    use super::{Script, exports, quote};
 
     /// The launcher is the only `bash.exe` that lives in the system
     /// directory.
@@ -616,6 +639,33 @@ mod wsl {
     /// passes through is what works out which, with WSL's own `wslpath`.
     pub fn translated(path: &str) -> String {
         format!("\"$(wslpath -u {})\"", quote(path))
+    }
+
+    /// The text of `script` with the variables of `env` set at its start,
+    /// when `bash` is the launcher and the script is given as text.
+    ///
+    /// WSL sets some variables itself for every program it starts: `NAME`
+    /// to the computer's name, and `USER`, `LOGNAME`, `HOME`, `SHELL`, and
+    /// `WSL_DISTRO_NAME`. Its value wins over one forwarded with `WSLENV`,
+    /// so a script with `(NAME)` in its heading was given the computer's
+    /// name instead of the argument. Which names those are is for WSL to
+    /// say, and may change. So every variable is set in the script itself,
+    /// as a list is, which nothing comes after.
+    ///
+    /// The statement goes on the script's first line, so that the line
+    /// numbers in bash's error messages still match the code block.
+    ///
+    /// A script that is a file to run, which is a plugin, is left as it
+    /// is. Its variables are forwarded, and are all `YIO_` ones.
+    pub fn stated(bash: &Path, script: Script, env: &[(&str, String)]) -> Option<String> {
+        if !is_launcher(bash) {
+            return None;
+        }
+        let text = match script {
+            Script::Text(text) | Script::Named(text, ..) => text,
+            Script::File(..) => return None,
+        };
+        Some(format!("{}; {text}", exports(env)?))
     }
 
     /// The launcher only forwards the variables named in `WSLENV`. The loader
@@ -666,7 +716,30 @@ mod wsl {
 
     #[cfg(test)]
     mod tests {
-        use super::always_quoted;
+        use std::path::Path;
+
+        use super::super::Script;
+        use super::{always_quoted, stated};
+
+        #[test]
+        fn the_launcher_is_given_the_variables_in_the_script() {
+            let root = std::env::var("SystemRoot").unwrap();
+            let launcher = Path::new(&root).join("System32").join("bash.exe");
+            let env = [("NAME", "it's".to_string()), ("YIO_HELP", "false".to_string())];
+            let args = ["go".to_string()];
+
+            let text = stated(&launcher, Script::Text("echo \"$NAME\"\nexit 3"), &env);
+            // On the first line, so the second is still the second.
+            assert_eq!(text.as_deref(), Some("export NAME='it'\\''s' YIO_HELP='false'; echo \"$NAME\"\nexit 3"));
+            let text = stated(&launcher, Script::Named("echo hi", "1_p.bash", &args), &env);
+            assert_eq!(text.as_deref(), Some("export NAME='it'\\''s' YIO_HELP='false'; echo hi"));
+
+            // A file is run as it is, a script with no variables has
+            // nothing to add, and no other bash needs any of this.
+            assert_eq!(stated(&launcher, Script::File("1_p.bash", &args), &env), None);
+            assert_eq!(stated(&launcher, Script::Text("echo hi"), &[]), None);
+            assert_eq!(stated(Path::new(r"C:\Program Files\Git\bin\bash.exe"), Script::Text("echo hi"), &env), None);
+        }
 
         #[test]
         fn quotes_an_argument_for_a_windows_command_line() {
@@ -685,7 +758,7 @@ mod wsl {
 mod tests {
     use std::process::ExitCode;
 
-    use super::{Script, Temp, array, explain, inherited, is_idle, parts, plan, quote, run};
+    use super::{Script, Temp, array, explain, exports, inherited, is_idle, parts, plan, quote, run};
 
     #[test]
     fn a_variable_replaces_an_inherited_one_of_the_same_name_in_any_case() {
@@ -695,6 +768,13 @@ mod tests {
         // each of those arrives under the name it was written with.
         let left: Vec<_> = inherited(all.into_iter(), &env).collect();
         assert_eq!(left, [("Home", "C:\\Users\\me"), ("OTHER", "kept")]);
+    }
+
+    #[test]
+    fn variables_are_set_by_one_statement() {
+        assert_eq!(exports(&[]), None);
+        let env = [("NAME", "it's $HOME".to_string()), ("EMPTY", String::new())];
+        assert_eq!(exports(&env).as_deref(), Some("export NAME='it'\\''s $HOME' EMPTY=''"));
     }
 
     #[test]
