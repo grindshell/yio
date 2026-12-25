@@ -238,12 +238,14 @@ pub fn run_one(script: Script, env: &[(&str, String)], dir: Option<&Path>) -> Re
 /// Starts a prepared bash, waits for it, and gives its exit code.
 fn wait(prepared: Prepared, dir: Option<&Path>) -> Result<u8, String> {
     let Prepared { mut process, bash, temp } = prepared;
-    let mut child = process.spawn().map_err(|error| not_started(&bash, dir, error))?;
     // Ctrl-C goes to everything the terminal is running, this process
     // included. The script decides what it means: it may be cleaning up,
     // or be a program that takes Ctrl-C as input. So from here until the
-    // script is done, an interrupt does not end `yio`.
+    // script is done, an interrupt does not end `yio`. It starts before
+    // the script does: started after, an interrupt in between would end
+    // `yio` and leave a script that has trapped it running alone.
     let waiting = interrupt::Ignored::start();
+    let mut child = process.spawn().map_err(|error| not_started(&bash, dir, error))?;
     let status = child.wait();
     drop(waiting);
     // Bash has read all it will of a script that was written to a file.
@@ -464,8 +466,8 @@ mod interrupt {
     static WAITING: AtomicUsize = AtomicUsize::new(0);
 
     /// While one of these exists, an interrupt from the terminal does not
-    /// end this process. It is made after the script has started, so the
-    /// script is not affected.
+    /// end this process. A program started meanwhile is not affected: an
+    /// interrupt means to it what it would have meant without this.
     pub struct Ignored(());
 
     impl Ignored {
@@ -507,11 +509,27 @@ mod interrupt {
             fn signal(signal: i32, handler: usize) -> usize;
         }
 
+        /// Does nothing, which is all it takes: a signal that has a handler
+        /// does not end the process. The signal is not set to be ignored
+        /// instead, because a program started meanwhile would inherit
+        /// that, and bash cannot trap a signal it was started ignoring. A
+        /// handler is never inherited.
+        extern "C" fn stay(_signal: i32) {}
+
         pub fn ignore() {
+            let stay = stay as extern "C" fn(i32) as usize;
             for (signal_no, before) in SIGNALS.iter().zip(&BEFORE) {
                 // SAFETY: `signal` is in the C library every Unix program
-                // is linked with, and ignoring a signal runs no code.
-                before.store(unsafe { signal(*signal_no, IGNORE) }, Ordering::SeqCst);
+                // is linked with, and `stay` touches nothing, so it can
+                // run at any moment.
+                let was = unsafe { signal(*signal_no, stay) };
+                if was == IGNORE {
+                    // `yio` itself was started with the signal ignored,
+                    // as under `nohup`. That is for the script to inherit.
+                    // SAFETY: as above, and ignoring runs no code.
+                    unsafe { signal(*signal_no, IGNORE) };
+                }
+                before.store(was, Ordering::SeqCst);
             }
         }
 

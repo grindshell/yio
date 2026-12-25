@@ -392,44 +392,56 @@ fn an_interrupt_is_left_to_the_script() {
     if !bash_works() {
         return;
     }
-    let scratch = Scratch::new("interrupt");
-    // Two blocks, so that the first is a child `yio` waits for. It gives
-    // up after ten seconds, so a signal that never comes fails the test
-    // instead of hanging it.
-    scratch.write(
-        "yio.md",
-        "## go\n\n```\ntrap 'echo caught; exit 3' INT\ntrap -p INT > trapped\n[ -s trapped ] || { echo untrappable; exit 0; }\n\
-         echo ready\nfor i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done\nexit 9\n```\n\n```\necho not reached\n```\n",
-    );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yio"))
-        .arg("go")
-        .current_dir(&scratch.0)
-        .stdout(Stdio::piped())
-        // A group of its own, as a shell gives each command it starts.
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let first = lines.next().unwrap().unwrap();
-    if first == "untrappable" {
-        // The test run itself was started with interrupts ignored, which
-        // bash then cannot change. There is nothing to learn here.
+    // Bash cannot trap a signal it was started ignoring. A test run that
+    // was itself started that way, as under `nohup`, has nothing to learn.
+    let trap = "trap 'echo caught; exit 3' INT\ntrap -p INT > trapped\n[ -s trapped ] || { echo untrappable; exit 0; }\n";
+    let probe = Scratch::new("interrupt-probe");
+    let plain = Command::new("bash").args(["-c", trap]).current_dir(&probe.0).output().unwrap();
+    if !plain.stdout.is_empty() {
         eprintln!("interrupts are ignored in this test run, so the interrupt test is skipped");
-        child.wait().unwrap();
         return;
     }
-    assert_eq!(first, "ready");
 
-    // To the whole group, which is what a terminal does on Ctrl-C: `yio`
-    // gets it as well as the script.
-    let sent = Command::new("sh").arg("-c").arg(format!("kill -INT -{}", child.id())).status().unwrap();
-    assert!(sent.success());
+    // Each has two blocks, so that the first is a child `yio` waits for.
+    // It gives up after ten seconds, so a signal that never comes fails
+    // the test instead of hanging it.
+    let wait = "echo ready\nfor i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done\nexit 9\n```\n\n```\necho not reached\n```\n";
+    let scratch = Scratch::new("interrupt");
+    scratch.write("yio.md", &format!("## trapped\n\n```\n{trap}{wait}\n## plain\n\n```\n{wait}"));
+
+    // What the command printed after `ready`, and the code `yio` exited
+    // with, when everything it started was interrupted as soon as it said
+    // `ready`.
+    let interrupted = |command: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_yio"))
+            .arg(command)
+            .current_dir(&scratch.0)
+            .stdout(Stdio::piped())
+            // A group of its own, as a shell gives each command it starts.
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        // Not `untrappable`: the script is not made to ignore the
+        // interrupt because `yio` is not ended by it.
+        assert_eq!(lines.next().unwrap().unwrap(), "ready");
+        // To the whole group, which is what a terminal does on Ctrl-C:
+        // `yio` gets it as well as the script.
+        let sent = Command::new("sh").arg("-c").arg(format!("kill -INT -{}", child.id())).status().unwrap();
+        assert!(sent.success());
+        let rest: Vec<String> = lines.map(Result::unwrap).collect();
+        (rest, child.wait().unwrap().code())
+    };
 
     // `yio` used to end there and then, by the signal, leaving the script
-    // to finish with nobody waiting for it.
-    let rest: Vec<String> = lines.map(Result::unwrap).collect();
-    let status = child.wait().unwrap();
-    assert_eq!((rest, status.code()), (vec!["caught".to_string()], Some(3)));
+    // to finish with nobody waiting for it. Many times over, because what
+    // went wrong once was a matter of which of the two was quicker.
+    for _ in 0..20 {
+        assert_eq!(interrupted("trapped"), (vec!["caught".to_string()], Some(3)));
+    }
+    // A script that does nothing about the interrupt is ended by it, and
+    // that is reported as a shell reports it.
+    assert_eq!(interrupted("plain"), (Vec::new(), Some(130)));
 }
 
 #[test]
