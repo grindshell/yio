@@ -1,6 +1,6 @@
 [package]
 name = "yio"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 # `if let` chains need 1.88. An older toolchain then says so, instead of
 # failing on the syntax.
