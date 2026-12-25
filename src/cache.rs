@@ -35,8 +35,10 @@ use crate::input::{Input, PathKind};
 
 pub const FILE: &str = ".yio/cache.yio";
 
-/// Bumped whenever the payload layout changes.
-const FORMAT: u8 = 8;
+/// Bumped whenever the payload layout changes, and whenever what an
+/// unchanged layout holds can no longer be trusted: 9 has the layout of 8,
+/// but an 8 may lack the size a plugin saw of a file it then rewrote.
+const FORMAT: u8 = 9;
 const PREFIX: &[u8] = b"(cache #";
 
 /// How deeply commands may nest in a cache file. Real trees stay far below

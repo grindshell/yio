@@ -124,7 +124,7 @@ so a cache file is `(cache #5120:` followed by 5120 bytes and `)`. The cache loa
 Payload, with all integers fixed-width little-endian (no varint branching) and strings as a `u32` length plus UTF-8 (`src/bytes.rs`):
 
 ```
-u8   format version (currently 8)
+u8   format version (currently 9)
 str  yio version
 u32  unit count
 unit:
