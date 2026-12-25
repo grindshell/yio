@@ -104,6 +104,25 @@ pub fn discover(dir: &Path, stage: Stage) -> Result<Vec<Plugin>, String> {
     Ok(plugins)
 }
 
+/// The text of a bash script that bash cannot run as the file is stored,
+/// made into text it can: one saved with Windows line endings, which a
+/// checkout on Windows gives every file unless told otherwise, or with a
+/// byte order mark, which some Windows editors put first. Bash takes the
+/// carriage return as part of each line, and the mark as part of the first
+/// word. `None` for a file that is fine as it is, or that cannot be read
+/// as text, which is then left to bash.
+///
+/// A code block in a `yio.md` needs none of this: the loader reads that
+/// file line by line.
+fn unix_text(file: &Path) -> Option<String> {
+    let text = String::from_utf8(fs::read(file).ok()?).ok()?;
+    let unmarked = text.strip_prefix('\u{feff}');
+    if unmarked.is_none() && !text.contains("\r\n") {
+        return None;
+    }
+    Some(unmarked.unwrap_or(&text).replace("\r\n", "\n"))
+}
+
 /// What running a plugin produced.
 #[derive(Debug)]
 pub struct Ran {
@@ -126,8 +145,13 @@ pub fn run(dir: &Path, stage: Stage, plugin: &Plugin, vars: Vars) -> Result<Ran,
     let shown = show(&dir.join(&relative));
     match plugin.kind {
         Kind::Bash => {
+            let text = unix_text(&dir.join(&relative));
+            let script = match &text {
+                Some(text) => Script::Named(text, &relative, vars.args),
+                None => Script::File(&relative, vars.args),
+            };
             let dir = (!dir.as_os_str().is_empty()).then_some(dir);
-            match run::run_one(Script::File(&relative, vars.args), vars.env, dir)? {
+            match run::run_one(script, vars.env, dir)? {
                 0 => Ok(Ran { text: String::new(), inputs: Vec::new(), value: None }),
                 code => Err(format!("plugin `{shown}` failed with exit code {code}")),
             }
@@ -523,7 +547,11 @@ mod tests {
         assert_eq!(result, ran("indexed\n"));
         assert_eq!(std::fs::read_to_string(&index).unwrap(), "lore/a.md");
 
-        // What it read changes: the output follows.
+        // What it read changes: the output follows. These runs claim to be
+        // ten seconds after everything they look at, which makes a time
+        // that has not moved count as proof. So the directory's time has
+        // to move, and on Linux it only does every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(30));
         scratch.write("lore/b.md", "y");
         let (result, file) = next_run(&scratch, &file, started);
         assert_eq!(result, ran("indexed\n"));
@@ -553,6 +581,48 @@ mod tests {
         // Deleting the file starts it over.
         std::fs::remove_file(scratch.path("config.txt")).unwrap();
         assert_eq!(next_run(&scratch, &file, started).0, ran("created\n"));
+    }
+
+    #[test]
+    fn a_plugin_that_measures_a_file_and_then_rewrites_it_is_not_replayed_as_it_was() {
+        let scratch = Scratch::new("plugin-rotates");
+        scratch.write("log.txt", "more than ten bytes of log");
+        scratch.write(
+            ".yio/pre/1_rotate.yio",
+            r#"(if (> (file-size "log.txt") 10) (do (write-file "log.txt" "") "rotated") "small")"#,
+        );
+        let started = input::now();
+        let empty = cache::serialize(&[]);
+
+        let (result, file) = next_run(&scratch, &empty, started);
+        assert_eq!(result, ran("rotated\n"));
+        // It saw a long file and left an empty one. Replaying "rotated"
+        // from here on would be wrong: nothing is rotated by a run now.
+        let (result, file) = next_run(&scratch, &file, started);
+        assert_eq!(result, ran("small\n"));
+        let (result, file) = next_run(&scratch, &file, started);
+        assert_eq!(result, replayed("small\n"));
+
+        // The log grows again, and so it is rotated again.
+        scratch.write("log.txt", "more than ten bytes of log");
+        assert_eq!(next_run(&scratch, &file, started).0, ran("rotated\n"));
+    }
+
+    #[test]
+    fn a_bash_plugin_saved_the_windows_way_is_made_runnable() {
+        let scratch = Scratch::new("plugin-crlf");
+        scratch.write("unix.bash", "if true; then\n  echo hi\nfi\n");
+        scratch.write("windows.bash", "if true; then\r\n  echo hi\r\nfi\r\n");
+        scratch.write("marked.bash", "\u{feff}echo hi\n");
+        std::fs::write(scratch.path("binary.bash"), b"echo \xff\r\n").unwrap();
+
+        // A file bash can run as it is, is left to bash.
+        assert_eq!(unix_text(&scratch.path("unix.bash")), None);
+        assert_eq!(unix_text(&scratch.path("windows.bash")).as_deref(), Some("if true; then\n  echo hi\nfi\n"));
+        assert_eq!(unix_text(&scratch.path("marked.bash")).as_deref(), Some("echo hi\n"));
+        // So is one that is not text, and one that is not there.
+        assert_eq!(unix_text(&scratch.path("binary.bash")), None);
+        assert_eq!(unix_text(&scratch.path("missing.bash")), None);
     }
 
     #[test]

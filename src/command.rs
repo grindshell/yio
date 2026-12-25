@@ -207,8 +207,30 @@ pub fn check_var_name(name: &str) -> Result<(), String> {
             return Err(same_ignoring_case(name, reserved));
         }
     }
+    // On Windows `path` and `PATH` are one variable, and the bash of Git
+    // for Windows knows these three in upper case only: the script would
+    // find `$path` empty, and its `PATH` replaced.
+    for upper in ["PATH", "TEMP", "TMP"] {
+        if name != upper && name.eq_ignore_ascii_case(upper) {
+            return Err(format!(
+                "`{name}` differs from `{upper}` only by case; on Windows they are one variable, which bash there knows as `{upper}`"
+            ));
+        }
+    }
+    if WINDOWS_OWN.iter().any(|own| name.eq_ignore_ascii_case(own)) {
+        return Err(format!(
+            "`{name}` is reserved; Windows sets it for every program, and a script there would not get the value"
+        ));
+    }
     Ok(())
 }
+
+/// Variables that Windows sets for every program and that a script there
+/// cannot be given a value of its own for, in any case: Windows puts its
+/// own value back, or the bash of Git for Windows renames the variable, or
+/// the WSL launcher does not start without the real one.
+const WINDOWS_OWN: [&str; 6] =
+    ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROGRAMFILES", "COMMONPROGRAMFILES"];
 
 /// The error for a name that clashes with `existing` once case is ignored.
 pub fn same_ignoring_case(name: &str, existing: &str) -> String {

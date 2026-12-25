@@ -52,6 +52,9 @@ const MAX_DEPTH: usize = 256;
 
 /// Reads every top-level form in `source`.
 pub fn read(source: &[u8]) -> Result<Vec<Form>, Error> {
+    // The byte order mark some Windows editors start a file with is not
+    // part of the script.
+    let source = source.strip_prefix("\u{feff}".as_bytes()).unwrap_or(source);
     let mut reader = Reader { source, at: 0, line: 1, column: 1 };
     let mut top = Vec::new();
     // Lists still open, innermost last, each with where it began.
@@ -283,6 +286,15 @@ mod tests {
         assert_eq!(shape(b"0 42 -7 -9223372036854775808"), "int:0 int:42 int:-7 int:-9223372036854775808");
         assert_eq!(shape(b"true false truthy return"), "bool:true bool:false truthy return");
         assert_eq!(shape(b"-x +5"), "-x +5");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_script() {
+        assert_eq!(shape("\u{feff}(len \"a\")".as_bytes()), "(len \"a\")");
+        // Positions are counted from what follows it.
+        assert_eq!(failure("\u{feff}(".as_bytes()), "1:1: `(` is never closed");
+        // Anywhere else it is a character like any other.
+        assert_eq!(failure("()\u{feff}".as_bytes()), "1:3: unexpected character '\\u{feff}'");
     }
 
     #[test]

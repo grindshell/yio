@@ -85,10 +85,12 @@ Set the new version in `Cargo.toml`, commit, then tag that commit `v` plus the v
 - **Positional arguments**: `(MY_ARGUMENT_NAME)` in the heading. Required.
 - **Optional arguments**: `[MY_ARGUMENT_NAME]` in the heading. The script decides whether the variable holds a value.
 - **The rest of the arguments**: `[...MY_LIST_NAME]` as the last argument in the heading takes every argument the others leave, from none to many, so that `yio docs search built-in functions` works. Only for a command with no optional arguments and no subcommands. The script gets a bash array named `MY_LIST_NAME`, not an environment variable.
-- **Named flags**: a paragraph containing `**FLAGS**`, written exactly so, immediately followed (newline optional) by a `-` delimited list. Each top-level item is one flag. Sub-items configure it with the keys `flags`, `type`, `default`, `required`, and `description`. Only `flags` is mandatory, the type defaults to string, and flags may have default values (unlike `mask`). A flag with `required: true` has to be given on the command line.
+- **Named flags**: a paragraph containing `**FLAGS**`, written exactly so, immediately followed (newline optional) by a `-` delimited list. Each top-level item is one flag. Sub-items configure it with the keys `flags`, `type`, `default`, `required`, and `description`. Only `flags` is mandatory, the type defaults to string, and flags may have default values (unlike `mask`). A flag with `required: true` has to be given on the command line. A value, usually a description, may carry on over the lines directly after it that are indented further than the flag names.
 - **Embedding**: when a relative link to a file named `yio.md` is the only content of a heading's paragraph, that file is loaded in place as part of the same run and its commands nest under the heading. No second `yio` process is spawned. Embedded scripts run in their own file's directory. A link that ends in a heading's anchor (`docs/yio.md#search-terms`) embeds only that command. A file cannot embed itself, in whole or in part, directly or through other files. See `docs/embedding.md`.
 
-Arguments and flags are injected into the script's environment under the name exactly as written. There is no automatic case conversion. Because Windows environment names are case-insensitive, names within one command must be unique ignoring case.
+- **Windows line endings and a byte order mark** at the start are accepted in a `yio.md` and in plugins, and are not part of what is read or run.
+
+Arguments and flags are injected into the script's environment under the name exactly as written. There is no automatic case conversion. Because Windows environment names are case-insensitive, names within one command must be unique ignoring case, and a few names that Windows or its bashes will not give a script are refused, such as `path` and `SystemRoot`. See "Variable names" in `docs/cli-parsing.md`.
 
 Example:
 
@@ -147,6 +149,7 @@ Present on every command; a `yio.md` may override them.
 - `yio --cache`: write the interpreted result to `.yio/cache.yio`, a cached AST of the commands, subcommands, and options, along with the value of each scripting-language plugin, and exit.
 - `yio --remove-cache`: remove that cache and exit.
 - `yio COMMAND --dry-run`: print the values the command's scripts would be given and each script, without running them. Plugins still run, as they do for `--help`.
+- Scripts and bash plugins run with the bash that the environment variable `YIO_BASH` names, and otherwise the first `bash` on `PATH`. See "Running" in `docs/cli-parsing.md`, which also covers Ctrl-C and scripts too long for a command line.
 - While the cache file exists, each result in it is used when what it was computed from is unchanged, and recomputed and stored again when it is not. A stale result is never used. A scripting-language plugin with an unchanged result is not run at all; a bash plugin always runs.
 
 ### Cache format

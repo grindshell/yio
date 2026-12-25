@@ -42,12 +42,18 @@ impl Scratch {
 
     /// Runs `yio` in this directory with exactly these arguments.
     fn yio_with(&self, args: &[&str]) -> Ran {
+        self.yio_in(args, &[])
+    }
+
+    /// The same, with `env` added to the environment `yio` starts in.
+    fn yio_in(&self, args: &[&str], env: &[(&str, &str)]) -> Ran {
         let output = Command::new(env!("CARGO_BIN_EXE_yio"))
             .args(args)
             .current_dir(&self.0)
             // Output is not a terminal here, so nothing is styled unless
             // the environment of the test run forces it.
             .env_remove("CLICOLOR_FORCE")
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         Ran {
@@ -158,6 +164,121 @@ fn a_bash_plugin_is_told_the_flags_and_the_words() {
 }
 
 #[test]
+fn a_variable_arrives_under_the_name_it_was_written_with() {
+    if !bash_works() {
+        return;
+    }
+    let scratch = Scratch::new("names");
+    scratch.write(
+        "yio.md",
+        "## show (target) [Profile]\n\n**FLAGS**\n- jobs\n  - flags: --jobs\n  - default: 4\n\n```\nprintf '<%s>' \"$target\" \"$Profile\" \"$jobs\"\n```\n",
+    );
+    // The shell `yio` was started from has variables of the same names in
+    // another case. On Windows those are the same variables, and the
+    // inherited spelling used to win: the script found its own empty.
+    let inherited = [("TARGET", "inherited"), ("PROFILE", "inherited"), ("Jobs", "inherited")];
+    let ran = scratch.yio_in(&["show", "web"], &inherited);
+    assert_eq!((ran.stdout.as_str(), ran.code), ("<web><><4>", 0), "{ran:?}");
+}
+
+#[test]
+fn files_saved_the_windows_way_work() {
+    if !bash_works() {
+        return;
+    }
+    let scratch = Scratch::new("windows-files");
+    // A byte order mark first, and every line ending in a carriage return.
+    scratch.write("yio.md", "\u{feff}## go [...WORDS]\r\n\r\n> Goes\r\n\r\n```\r\nif true; then\r\n  echo ran\r\nfi\r\n```\r\n");
+    scratch.write(
+        ".yio/pre/1_told.bash",
+        "\u{feff}if true; then\r\n  printf '%s|' \"$0\" \"$#\" \"$@\"\r\n  echo\r\nfi\r\n",
+    );
+    scratch.write(".yio/pre/2_drawn.yio", "\u{feff}(str \"drawn \" (len (args)))\r\n");
+
+    let ran = scratch.yio_with(&["go", "it's", "two words"]);
+    assert_eq!(
+        (ran.stdout.as_str(), ran.stderr.as_str(), ran.code),
+        (".yio/pre/1_told.bash|3|go|it's|two words|\ndrawn 3\nran\n", "", 0),
+    );
+    // The mark used to hide the first heading, and so the command.
+    assert!(scratch.yio("--help").stdout.contains("  go [...WORDS]  Goes\n"));
+}
+
+#[test]
+fn a_script_too_long_for_a_command_line_still_runs() {
+    if !bash_works() {
+        return;
+    }
+    let scratch = Scratch::new("long");
+    // Longer than Windows allows a command line to be, and than Linux
+    // allows one argument to be.
+    let padding = "true # a line that does nothing but take up room\n".repeat(4000);
+    scratch.write(
+        "yio.md",
+        &format!("## go [...WORDS]\n\n```\necho \"$0\"\n{padding}echo \"${{#WORDS[@]}} ${{WORDS[1]}}\"\n(exit 5)\n```\n\n```\necho not reached\n```\n\n## last\n\n```\n{padding}echo last\n```\n"),
+    );
+    assert!(padding.len() > 150_000);
+    let ran = scratch.yio_with(&["go", "one", "two words"]);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!((lines.len(), lines.last().copied(), ran.code), (2, Some("2 two words"), 5), "{ran:?}");
+    // It was written to a file for bash to run, which is what `$0` is, and
+    // that file is not left behind.
+    assert!(lines[0].ends_with(".bash"), "{}", lines[0]);
+    assert!(!std::path::Path::new(lines[0]).exists(), "{}", lines[0]);
+
+    // As the only block of a command too, which on Linux and macOS would
+    // otherwise take over the process.
+    let ran = scratch.yio("last");
+    assert_eq!((ran.stdout.as_str(), ran.code), ("last\n", 0), "{}", ran.stderr);
+}
+
+#[test]
+fn the_bash_to_run_can_be_named() {
+    let scratch = Scratch::new("named-bash");
+    scratch.write("yio.md", "## go\n\n```\necho ran\n```\n");
+    let ran = scratch.yio_in(&["go"], &[("YIO_BASH", "no/such/bash")]);
+    assert!(
+        ran.stderr.starts_with("yio: could not run `no/such/bash`, which YIO_BASH names: "),
+        "{ran:?}"
+    );
+    assert_eq!((ran.stdout.as_str(), ran.code), ("", 2));
+    // Empty is the same as not set.
+    if bash_works() {
+        assert_eq!(scratch.yio_in(&["go"], &[("YIO_BASH", "")]).stdout, "ran\n");
+    }
+}
+
+#[test]
+fn a_flag_a_command_defines_is_not_taken_for_a_built_in_one() {
+    let scratch = Scratch::new("own-flags");
+    scratch.write(
+        "yio.md",
+        "## go\n\n**FLAGS**\n- LOUD\n  - flags: -v --verbose\n  - type: boolean\n- CACHED\n  - flags: --cache\n  - type: boolean\n\n\
+         ```\n# Nothing to do.\n```\n\n## other\n\n```\n# Nothing to do.\n```\n",
+    );
+    scratch.write(
+        ".yio/pre/1_told.yio",
+        r#"(str "[" (join (args) " ") "] cache=" (env "YIO_CACHE") " verbose=" (env "YIO_VERBOSE"))"#,
+    );
+    let told = |line: &str| {
+        let ran = scratch.yio(line);
+        assert_eq!(ran.code, 0, "`yio {line}`: {ran:?}");
+        (ran.stdout, ran.stderr)
+    };
+    let quietly = |text: &str| (text.to_string(), String::new());
+    // `-v` is `--version` by its spelling, for which no plugin runs, and
+    // `--cache` would have had them told that the cache is being written.
+    assert_eq!(told("go -v --cache"), quietly("[go -v --cache] cache=false verbose=false\n"));
+    assert_eq!(told("go --verbose"), quietly("[go --verbose] cache=false verbose=false\n"));
+    assert!(!scratch.0.join(".yio/cache.yio").exists());
+    // Where the command does not define them, they are the built-in ones.
+    let (stdout, stderr) = told("other --verbose");
+    assert_eq!(stdout, "[other] cache=false verbose=true\n");
+    assert_eq!(stderr, "yio: pre plugin told (.yio/pre/1_told.yio)\n");
+    assert_eq!(told("other -v"), quietly(&format!("yio {}\n", env!("CARGO_PKG_VERSION"))));
+}
+
+#[test]
 fn a_dry_run_shows_the_command_and_runs_nothing() {
     let scratch = Scratch::new("dry");
     scratch.write(
@@ -260,6 +381,55 @@ fn the_last_script_takes_over_the_process() {
     // An earlier block is reported as a shell would, and stops the rest.
     let (_, stdout, status) = yio("stopped-early");
     assert_eq!((stdout.as_str(), status.code()), ("", Some(143)));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_is_left_to_the_script() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+
+    if !bash_works() {
+        return;
+    }
+    let scratch = Scratch::new("interrupt");
+    // Two blocks, so that the first is a child `yio` waits for. It gives
+    // up after ten seconds, so a signal that never comes fails the test
+    // instead of hanging it.
+    scratch.write(
+        "yio.md",
+        "## go\n\n```\ntrap 'echo caught; exit 3' INT\ntrap -p INT > trapped\n[ -s trapped ] || { echo untrappable; exit 0; }\n\
+         echo ready\nfor i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done\nexit 9\n```\n\n```\necho not reached\n```\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yio"))
+        .arg("go")
+        .current_dir(&scratch.0)
+        .stdout(Stdio::piped())
+        // A group of its own, as a shell gives each command it starts.
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    if first == "untrappable" {
+        // The test run itself was started with interrupts ignored, which
+        // bash then cannot change. There is nothing to learn here.
+        eprintln!("interrupts are ignored in this test run, so the interrupt test is skipped");
+        child.wait().unwrap();
+        return;
+    }
+    assert_eq!(first, "ready");
+
+    // To the whole group, which is what a terminal does on Ctrl-C: `yio`
+    // gets it as well as the script.
+    let sent = Command::new("sh").arg("-c").arg(format!("kill -INT -{}", child.id())).status().unwrap();
+    assert!(sent.success());
+
+    // `yio` used to end there and then, by the signal, leaving the script
+    // to finish with nobody waiting for it.
+    let rest: Vec<String> = lines.map(Result::unwrap).collect();
+    let status = child.wait().unwrap();
+    assert_eq!((rest, status.code()), (vec!["caught".to_string()], Some(3)));
 }
 
 #[test]

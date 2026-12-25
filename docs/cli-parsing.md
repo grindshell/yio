@@ -88,7 +88,9 @@ A command with no code block has nothing to run, so naming it prints the same de
 
 ## Running
 
-The bash that runs is the first one on `PATH`. When there is none, the error says so, and on Windows where to get one: ``there is no `bash` on PATH, and yio runs every script with it; Git for Windows and WSL each come with one``. On Windows `yio` searches `PATH` for `bash.exe` itself, because the standard library looks in the system directories first and would pick the WSL launcher in System32 over a bash that comes earlier on `PATH`.
+The bash that runs is the one the environment variable `YIO_BASH` names, and otherwise the first one on `PATH`. When there is none, the error says so, and on Windows where to get one: ``there is no `bash` on PATH, and yio runs every script with it; Git for Windows and WSL each come with one``. On Windows `yio` searches `PATH` for `bash.exe` itself, because the standard library looks in the system directories first and would pick the WSL launcher in System32 over a bash that comes earlier on `PATH`.
+
+`YIO_BASH` is for a machine where the first bash is not the one wanted, which on Windows is common: System32 comes early on `PATH`, so the WSL launcher is found ahead of Git Bash, and the two see different programs. Give it the full path of the bash to use, such as `C:\Program Files\Git\bin\bash.exe`. Set to nothing, it is ignored. A bash it names that cannot be started is an error that says so, and nothing else is tried: ``could not run `X`, which YIO_BASH names``. Plugins written in bash are run by the same one.
 
 That launcher (`C:\Windows\System32\bash.exe`) does not pass its arguments to bash unchanged. It sends the rest of its command line through a shell inside WSL, so a script given as an ordinary `-c` argument is expanded twice: `echo '$HOME'` prints a path and `awk '{print $2}'` loses its `$2`. When the bash found is in the system directory, `yio` writes the script onto the command line itself as one single-quoted shell word, which that first shell leaves alone.
 
@@ -98,7 +100,11 @@ Scripts run in the directory of the `yio.md` that defines them, which matters fo
 
 Each code block of a command runs as its own `bash -c` process, in the order written. They share the injected variables and nothing else: shell variables, options, and the working directory set by one block do not reach the next. The first block that exits non-zero stops the run, and its exit code becomes `yio`'s.
 
-On Linux and macOS the last block that has anything to do is not started as a child: it takes over the `yio` process. The script is then the program the calling shell waits for, so its exit code, or the signal that ended it, arrives untranslated. It also settles Ctrl-C, which goes to everything the terminal is running: `yio` used to end at once and return the prompt while the script was still cleaning up. A block before the last is still a child, and one that a signal ends is reported as a shell reports it, 128 plus the signal, so 130 for Ctrl-C. Windows cannot replace a process, so there every block is a child.
+On Linux and macOS the last block that has anything to do is not started as a child: it takes over the `yio` process. The script is then the program the calling shell waits for, so its exit code, or the signal that ended it, arrives untranslated. A block before the last is still a child, and one that a signal ends is reported as a shell reports it, 128 plus the signal, so 130 for Ctrl-C. Windows cannot replace a process, so there every block is a child.
+
+Ctrl-C goes to everything the terminal is running, `yio` included. While `yio` is waiting for a script it started (a block that is a child, or a bash plugin), the interrupt is left to that script: `yio` does not end until the script has, and then exits with what the script exited with. A script that traps the interrupt to clean up gets to finish, and a program inside it that takes Ctrl-C as input, such as a REPL, keeps running. Otherwise `yio` would end at once and return the prompt while the script was still at work. A script that Ctrl-C does end is reported as 130, on Windows too.
+
+A script is handed to bash as the argument of `-c`. There is a limit to how long that can be: 32,767 characters for a whole command line on Windows, and 128 KiB for one argument on Linux. A long list of values for a `[...NAME]` argument can pass it, since the list is written into the script. A script too long for the command line is written to a file in the system's temporary directory, which bash is given to run and which is removed when it is done. The script runs the same either way, except that `$0` is then that file and that on Linux and macOS such a block is a child even when it is the last.
 
 What `yio` prints itself (a listing, what a plugin drew, a dry run) is dropped without complaint when nothing is reading standard output any more, as in `yio | head -n 3`. The run carries on, so a command still runs.
 
@@ -162,7 +168,11 @@ Names are injected exactly as written, but Windows treats environment variable n
 
 - two arguments or flags of one command whose names differ only by case;
 - a name that differs from a built-in only by case, such as `yio_version` (the exact name `YIO_VERSION` is an override and is allowed);
+- a name that differs from `PATH`, `TEMP`, or `TMP` only by case, such as `path`. On Windows that is the same variable, and the bash of Git for Windows knows these three in upper case only, so the script would find `$path` empty and its `PATH` replaced. The exact names are allowed: they are the script's to set, as in any shell;
+- `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PROGRAMFILES`, and `COMMONPROGRAMFILES`, in any case. Windows sets these for every program, and a script there cannot be given another value: Windows puts its own back, Git Bash renames the variable, or the WSL launcher does not start;
 - `WSLENV`, in any case.
+
+Any other name reaches the script as written, on Windows too, even when the shell `yio` was started from has a variable that differs from it only by case: with `(target)` in the heading and `TARGET` in the environment, the script gets `$target`. The standard library would keep the inherited spelling, and the script would find its own variable empty. So on Windows `yio` puts the script's environment together itself, leaving out an inherited variable that one of the command's replaces.
 
 ## Boolean checks
 

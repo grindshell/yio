@@ -42,9 +42,9 @@ fn run() -> Result<ExitCode, String> {
     // this run was read after it. See `input::check`.
     let started = input::now();
     // Plugins run before the commands are known, so what they are told
-    // about this run comes from the command line as written.
-    let flags = cli::scan(&args);
-    let words = cli::words(&args);
+    // about this run comes from the command line as written, read against
+    // the commands as they are before any plugin has run.
+    let cli::Told { flags, words } = cli::told(&args, peek(&args).as_ref());
     // `--cache` computes everything again instead of reusing what is stored.
     let session = Session::open(flags.cache);
     let plugins = Plugins::new(flags, &words, &session, started);
@@ -267,6 +267,18 @@ fn pre_plugins(
         }
     }
     Ok(true)
+}
+
+/// The command tree as the files have it now, with no plugin run, for
+/// `cli::told` to read the command line against. `None` when there is none
+/// to be had, and when no argument could be a built-in flag, which is most
+/// runs: then the spelling says all the tree could, and loading it twice
+/// would be a waste.
+fn peek(args: &[String]) -> Option<Command> {
+    if !cli::mentions_builtin(args) {
+        return None;
+    }
+    load(&|path, _| Ok(std::fs::read_to_string(path)?)).ok().flatten()
 }
 
 /// Loads `yio.md` and the files it embeds. `None` when there is no `yio.md`.

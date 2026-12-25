@@ -22,7 +22,7 @@ The `yio` binary is expected on `PATH`. If `yio --version` fails, say so and poi
 
 `--dry-run` is how to check a command that is not safe to run. It resolves the command line as a real run would, with the same errors for a missing argument or flag, and prints each variable with its value and each code block with its line, running none of them. Like `--help`, it still runs plugins. `yio`'s own errors exit with 2; otherwise the exit code is the script's.
 
-**On Windows, find out which bash will run before writing scripts.** `yio` uses the first `bash` on `PATH` (`Get-Command bash` or `where bash` shows it). If that is `C:\Windows\System32\bash.exe`, scripts run inside WSL: a Linux system, working directory under `/mnt/c/...`, where programs installed on the Windows side (`npm`, `cargo`) are usually not found. Git Bash sees the Windows programs. Tell the user which one their scripts will get when it matters.
+**On Windows, find out which bash will run before writing scripts.** `yio` uses the bash that the environment variable `YIO_BASH` names, and otherwise the first `bash` on `PATH` (`Get-Command bash` or `where bash` shows it). If that is `C:\Windows\System32\bash.exe`, scripts run inside WSL: a Linux system, working directory under `/mnt/c/...`, where programs installed on the Windows side (`npm`, `cargo`) are usually not found. Git Bash sees the Windows programs. Tell the user which one their scripts will get when it matters. To switch, they set `YIO_BASH` to the full path of the other one, such as `C:\Program Files\Git\bin\bash.exe`; do not set it for them beyond the command you are running.
 
 ## The file
 
@@ -95,14 +95,15 @@ Details that the loader enforces:
 
 - **Headings** are a command name followed only by argument tokens. Anything else in the heading is an error. Only `#`-style headings count. Backticks around the heading, or around each word of it, are dropped: ``## `build` (TARGET)`` defines `build`.
 - **The flags marker is exactly `**FLAGS**`.** `**Flags**` or `**FLAGS:**` before a list is an error.
-- **Flags.** The item text is the variable name. `flags` is required and takes one short form, one long form, or both (`-j --jobs`). `type` is `string` (the default) or `boolean`. `default`, `required`, and `description` are optional. A boolean's default must be `true` or `false`. Flags belong to the command they are written under and are not inherited by subcommands.
+- **Flags.** The item text is the variable name. `flags` is required and takes one short form, one long form, or both (`-j --jobs`). `type` is `string` (the default) or `boolean`. `default`, `required`, and `description` are optional. A boolean's default must be `true` or `false`. Flags belong to the command they are written under and are not inherited by subcommands. A long value, such as a description, may wrap: the lines directly after it that are indented further than the flag names carry it on.
 - **`required: true`** makes a flag one that has to be given: without it `yio` stops with "missing required flag" before any script runs. The usage line shows it and the flag list marks it `[required]`. It cannot be combined with a `default`. Being given is what counts, so `--yes=false` passes; a script that must not act on `false` still tests the value.
 - A `default` is shown in the help as `[default: 4]` automatically, so the description need not repeat it.
-- **Names** of arguments and flags must be valid environment variable names, and unique within a command even ignoring case. `WSLENV` is reserved. Upper snake case is the convention. They become real environment variables, so do not use a name that already means something to bash or to the programs the script runs: `PATH`, `HOME`, `IFS`, `PWD`, `USER`, `SHELL`, `LANG`.
+- **Names** of arguments and flags must be valid environment variable names, and unique within a command even ignoring case. Upper snake case is the convention. They become real environment variables, so do not use a name that already means something to bash or to the programs the script runs: `PATH`, `HOME`, `IFS`, `PWD`, `USER`, `SHELL`, `LANG`. Some names are errors, because a script on Windows could not be given them: `path`, `temp`, and `tmp` in any case but upper, and `WSLENV`, `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PROGRAMFILES`, and `COMMONPROGRAMFILES` in any case.
 - **`[...NAME]`** needs a command with no optional arguments and no subcommands, because nothing could tell them apart on the command line.
 - **A command with no code block** has nothing to run, so naming it prints its help. That is the normal shape for a heading that only groups subcommands.
-- **Several code blocks** under one heading run in order, each as a separate `bash -c`. The first that fails stops the rest.
+- **Several code blocks** under one heading run in order, each as a separate `bash -c`. The first that fails stops the rest. A block too long for a command line (about 32,000 characters on Windows, which a long list given to `[...NAME]` can reach) is run from a temporary file instead, where `$0` is that file.
 - **To hide something** from both the commands and the help, wrap it in an HTML comment that starts a line (`<!--` ... `-->`).
+- **Windows line endings and a byte order mark** are accepted, in the `yio.md` and in plugins. There is no need to convert a file a Windows editor or checkout produced.
 
 ## What a script gets
 
@@ -182,7 +183,9 @@ A command that must be confirmed has a required flag. `yio deploy staging` then 
 | The command works alone but not through the parent directory | Scripts run in their own file's directory. Paths relative to where `yio` was typed do not hold. |
 | "unknown command ... did you mean" | A near miss of a command or long flag is named in the error. Nothing is run on the guess. |
 | "there is no `bash` on PATH" | `yio` runs every code block with bash. On Windows, Git for Windows or WSL provides one. |
-| On Windows, programs are not found | `yio` uses the first `bash` on `PATH`. The WSL launcher sees Linux's programs, Git Bash sees Windows's. |
+| On Windows, programs are not found | `yio` uses the first `bash` on `PATH`. The WSL launcher sees Linux's programs, Git Bash sees Windows's. `YIO_BASH` set to a bash's full path picks that one. |
+| "differs from `PATH` only by case", "is reserved; Windows sets it" | The name cannot be a script's variable on Windows. Use another, such as `FILE_PATH`. |
+| Ctrl-C does not return the prompt at once | `yio` waits for the script to end, so that one which cleans up can. It exits with the script's code, or 130. |
 
 ## Splitting a project across directories
 

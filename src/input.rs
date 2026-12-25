@@ -240,19 +240,22 @@ pub fn move_path(from: &Path, to: &Path) -> io::Result<(Input, Input)> {
 /// Drops inputs that another input already covers, so that checking them
 /// later costs less. A file whose contents were read cannot change size or
 /// stop being a file without its contents changing, so a `Size` or `Kind`
-/// input for the same path adds nothing.
+/// input for the same path that says the same adds nothing.
+///
+/// One that says something else is kept. A script that measured a file
+/// and then wrote it shorter saw a size the file no longer has, so its
+/// result cannot be reused: run again, it would see the new size.
 pub fn prune(inputs: &mut Vec<Input>) {
-    let read: Vec<String> = inputs
+    let read: Vec<(String, u64)> = inputs
         .iter()
         .filter_map(|input| match input {
-            Input::File { path, .. } => Some(path.clone()),
+            Input::File { path, size, .. } => Some((path.clone(), *size)),
             _ => None,
         })
         .collect();
     inputs.retain(|input| match input {
-        Input::Size { path, .. } | Input::Kind { path, kind: PathKind::File } => {
-            !read.contains(path)
-        }
+        Input::Size { path, size } => !read.iter().any(|(file, read)| file == path && read == size),
+        Input::Kind { path, kind: PathKind::File } => !read.iter().any(|(file, _)| file == path),
         _ => true,
     });
 }
@@ -746,6 +749,15 @@ mod tests {
                 file("a.md"),
             ]
         );
+
+        // A size that is not the one the file was read or left with says
+        // something the file's contents do not: it was measured, then
+        // changed. That has to stay, or the result would be reused though
+        // running again would measure something else.
+        let measured = Input::Size { path: "a.md".to_string(), size: 25 };
+        let mut inputs = vec![measured.clone(), size("a.md"), file("a.md")];
+        prune(&mut inputs);
+        assert_eq!(inputs, [measured, file("a.md")]);
     }
 
     #[test]

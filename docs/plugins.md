@@ -24,7 +24,7 @@ They run in order of `NUMBER`, then by file name. `0002_a` and `2_b` have the sa
 
 - A plugin runs at most once per `yio` run.
 - An embedded directory's plugins run when its `yio.md` is embedded: its `pre` plugins just before that file is read.
-- Plugins run for listing, `--help`, `--dry-run`, running a command, and `--cache`. They do not run when `--version` or `--remove-cache` is on the command line, since neither uses the `yio.md`.
+- Plugins run for listing, `--help`, `--dry-run`, running a command, and `--cache`. They do not run for `--version` or `--remove-cache`, since neither uses the `yio.md`.
 - A `pre` plugin may create or rewrite the `yio.md` it sits beside. It runs even when that file does not exist yet.
 - A failing plugin stops the run. The error names the plugin's file.
 - With `--verbose`, each plugin is announced on stderr by name before it runs, and one whose result came from the cache is announced as `from the cache`.
@@ -44,6 +44,8 @@ They run in order of `NUMBER`, then by file name. `0002_a` and `2_b` have the sa
 
 Bash plugins are opaque, so they can never be replayed. That is the reason to write a plugin in the scripting language. Its reference is [scripting-api.md](scripting-api.md).
 
+A plugin may be saved the way Windows saves text: with a carriage return before each line break, which a checkout on Windows gives every file unless Git is told otherwise, or starting with a byte order mark. Bash takes neither, so `yio` hands it the text of such a `.bash` file without them, in place of the file. The script sees one difference: `$0` is still its file, but `BASH_SOURCE` is empty. A `.yio` plugin, like a `yio.md`, is read without them in any case.
+
 ## What plugins are told
 
 Two things: the built-in flags, and the rest of the command line.
@@ -55,13 +57,15 @@ Two things: the built-in flags, and the rest of the command line.
 
 ### The built-in flags
 
-Plugins run before the commands are known, so the flags come from the command line as written: a built-in flag counts if its spelling appears anywhere before `--`. This differs from the real parse in one case. If a command defines its own flag with a built-in's spelling, such as its own `--cache`, plugins are still told the built-in was given.
+Plugins run before the commands are known for good, since a `pre` plugin may write the `yio.md`. So the command line is read against the commands as the files have them before any plugin runs. That is enough to tell a built-in flag from one a command defines with the same spelling: with a `-v` of its own on `build`, `yio build -v` is not `--version`, the plugins run, and they are not told a built-in was given.
+
+When there is no `yio.md` yet, when it does not load, or when the command line does not fit it, all there is to go by is the spelling: a built-in flag counts if it appears anywhere before `--`. The files are only read this extra time when an argument could be a built-in flag, so a plain `yio build web` costs nothing more.
 
 Plugins run during `yio --cache` too. One that should not checks `YIO_CACHE` itself and stops. The same goes for `--dry-run`: only the command's scripts are held back, so a plugin that changes something and should not during a dry run checks `YIO_DRY_RUN`.
 
 ### The rest of the command line
 
-Every other argument, in the order typed, each exactly as typed: the command names, their arguments, and their own flags. The built-in flags are left out, since they are told separately, and so the first word is the command whether `-V` came before it or not. A `--` is kept, and so is everything after it.
+Every other argument, in the order typed, each exactly as typed: the command names, their arguments, and their own flags. The built-in flags are left out, since they are told separately, and so the first word is the command whether `-V` came before it or not. A `--` is kept, and so is everything after it. A group of short flags is left out only when all of it is built-in: `-hV` is, and `-rV`, where `-r` is the command's own, stays as a word while `YIO_VERBOSE` is still told.
 
 | Command line | A plugin is told |
 | --- | --- |

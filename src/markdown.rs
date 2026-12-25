@@ -90,6 +90,10 @@ fn read_lines(
     mount: &[String],
     section: Option<&str>,
 ) -> Result<Command, Error> {
+    // Some Windows editors start a file with a byte order mark. It is not
+    // white space, so left in it would make the first line something other
+    // than the heading or blockquote it is.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let lines: Vec<&str> = source.lines().collect();
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut loader = Loader::new(dir, open, read, mount, section);
@@ -320,8 +324,15 @@ impl<'a, 'c> Loader<'a, 'c> {
     }
 
     /// The commands a file embedded here sits under, outermost first.
+    ///
+    /// When only one section of this file is wanted, its command is placed
+    /// directly under the commands this file is embedded under, without
+    /// the headings above it in this file. So those are not part of the
+    /// path, and the count starts at the wanted command. The caller has
+    /// checked that this is inside it.
     fn mount_here(&self) -> Vec<String> {
-        let here = self.stack.iter().skip(1).map(|open| open.command.name.clone());
+        let first = self.stack.iter().position(|open| open.wanted).unwrap_or(1);
+        let here = self.stack.iter().skip(first).map(|open| open.command.name.clone());
         self.mount.iter().cloned().chain(here).collect()
     }
 
@@ -498,27 +509,45 @@ impl<'a, 'c> Loader<'a, 'c> {
         if !self.in_command() {
             return Err(err(marker_line, "`**FLAGS**` is outside of a command"));
         }
-        let mut drafts: Vec<FlagDraft> = Vec::new();
+        // Each item of the list: its line, whether it names a flag, and its
+        // text. The text is whole only once the next item has been reached,
+        // since it may carry on over several lines.
+        let mut items: Vec<(usize, bool, String)> = Vec::new();
         let mut top_indent = None;
         loop {
             let mut next = i;
             while next < lines.len() && lines[next].trim().is_empty() {
                 next += 1;
             }
-            let Some((indent, item)) = lines.get(next).and_then(|line| bullet(line)) else {
+            let Some(line) = lines.get(next) else {
                 break;
             };
-            let line_no = next + 1;
-            i = next + 1;
-            if indent <= *top_indent.get_or_insert(indent) {
-                drafts.push(FlagDraft::new(line_no, item)?);
+            if let Some((indent, item)) = bullet(line) {
+                let top = indent <= *top_indent.get_or_insert(indent);
+                items.push((next + 1, top, item.to_string()));
+            } else if let Some((.., text)) = items.last_mut()
+                && next == i
+                && continues_item(line, top_indent.unwrap_or(0))
+            {
+                // A long value, usually a description, wrapped onto the
+                // next line. Taken as the end of the list, it would turn
+                // every flag after it into help text.
+                text.push(' ');
+                text.push_str(line.trim());
             } else {
-                let draft = drafts.last_mut().expect("first item is always top-level");
-                draft.set(line_no, item)?;
+                break;
             }
+            i = next + 1;
         }
-        if drafts.is_empty() {
+        if items.is_empty() {
             return Err(err(marker_line, "`**FLAGS**` must be followed by a list"));
+        }
+        let mut drafts: Vec<FlagDraft> = Vec::new();
+        for (line_no, top, item) in &items {
+            match drafts.last_mut() {
+                Some(draft) if !top => draft.set(*line_no, item)?,
+                _ => drafts.push(FlagDraft::new(*line_no, item)?),
+            }
         }
 
         let command = self.current();
@@ -565,6 +594,15 @@ fn rest_with_subcommand(parent: &Command, rest: &str, subcommand: &str) -> Strin
         "command `{}` takes `[...{rest}]`, so it cannot have the subcommand `{subcommand}`",
         parent.name
     )
+}
+
+/// Whether a line that directly follows an item of a `**FLAGS**` list
+/// carries that item on: it is indented further than the flags' own items,
+/// as the text of an item is, and is not something that stands by itself.
+/// `top_indent` is how far the flags' items are indented.
+fn continues_item(line: &str, top_indent: usize) -> bool {
+    let indent = line.len() - line.trim_start().len();
+    indent > top_indent && Fence::open(line).is_none() && heading(line).is_none()
 }
 
 /// Whether a line is the `**FLAGS**` marker written some other way: in
@@ -1186,6 +1224,77 @@ rm -rf out/
     }
 
     #[test]
+    fn a_flag_option_may_wrap_onto_the_next_line() {
+        let source = "\
+## build
+
+**FLAGS**
+- JOBS
+  - flags: `-j --jobs`
+  - description: Number of parallel jobs,
+    which is a long thing
+    to say
+  - default: 4
+- RELEASE
+  - flags: -r --release
+  - type: boolean
+
+After the list.
+";
+        let build = &parse(source).unwrap().subcommands[0];
+        // The flags after the wrapped line used to become help text.
+        let names: Vec<&str> = build.flags.iter().map(|flag| flag.name.as_str()).collect();
+        assert_eq!(names, ["JOBS", "RELEASE"]);
+        let jobs = &build.flags[0];
+        assert_eq!(jobs.description.as_deref(), Some("Number of parallel jobs, which is a long thing to say"));
+        assert_eq!(jobs.default.as_deref(), Some("4"));
+        assert_eq!(build.long_help.as_deref(), Some("After the list."));
+
+        // Only a line indented as part of an item carries it on. Text at
+        // the margin, or after a blank line, is help as before.
+        let build = &parse("## build\n**FLAGS**\n- X\n  - flags: -x\nAt the margin.\n").unwrap().subcommands[0];
+        assert_eq!(build.long_help.as_deref(), Some("At the margin."));
+        let build = &parse("## build\n**FLAGS**\n- X\n  - flags: -x\n\n    yio build -x\n").unwrap().subcommands[0];
+        assert_eq!(build.long_help.as_deref(), Some("    yio build -x"));
+        assert_eq!(build.flags[0].long, None);
+        // Nor is a code block, even an indented one.
+        let build = &parse("## build\n**FLAGS**\n- X\n  - flags: -x\n  ```\n  echo hi\n  ```\n").unwrap().subcommands[0];
+        assert_eq!(build.scripts, ["echo hi\n"]);
+
+        // What is carried on is still checked as one value.
+        assert_eq!(
+            parse("## build\n**FLAGS**\n- X\n  and more\n  - flags: -x\n").unwrap_err(),
+            "yio.md: line 3: `X and more` is not a valid name; it must work as an environment variable"
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() {
+        let root = parse("\u{feff}## build\n\n> Build it\n\n```\ntrue\n```\n\n## test\n").unwrap();
+        let names: Vec<_> = root.subcommands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["build", "test"]);
+        assert_eq!(root.subcommands[0].short_help.as_deref(), Some("Build it"));
+        assert_eq!(root.short_help, None);
+        // Line numbers are unchanged by it.
+        assert_eq!(root.subcommands[0].lines, [6]);
+    }
+
+    #[test]
+    fn names_that_windows_cannot_give_a_script_are_rejected() {
+        for (heading, expected) in [
+            ("## a (path)", "yio.md: line 1: `path` differs from `PATH` only by case; on Windows they are one variable, which bash there knows as `PATH`"),
+            ("## a [Tmp]", "yio.md: line 1: `Tmp` differs from `TMP` only by case; on Windows they are one variable, which bash there knows as `TMP`"),
+            ("## a [...SystemRoot]", "yio.md: line 1: `SystemRoot` is reserved; Windows sets it for every program, and a script there would not get the value"),
+            ("## a (WINDIR)", "yio.md: line 1: `WINDIR` is reserved; Windows sets it for every program, and a script there would not get the value"),
+        ] {
+            assert_eq!(parse(&format!("{heading}\n")).unwrap_err(), expected);
+        }
+        // The names bash itself uses are a script's to set, and other
+        // names that only resemble these are fine.
+        assert!(parse("## a (PATH) [TEMP] [TMP]\n## b (paths) [home] [os] [target]\n").is_ok());
+    }
+
+    #[test]
     fn skipped_heading_levels_nest_under_the_nearest_shallower_heading() {
         let root = parse("## a\n#### b\n### c\n").unwrap();
         let a = &root.subcommands[0];
@@ -1647,6 +1756,38 @@ echo search
                 "docs/yio.md under [docs]",
                 "docs/api/yio.md under [docs api]",
                 "one/yio.md under [docs part]",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_section_is_embedded_without_the_headings_above_it() {
+        // `leaf` ends up as `yio tools leaf`, whatever it sits under in its
+        // own file, so that is what the files it embeds are under too.
+        let files: &[(&str, &str)] = &[
+            ("yio.md", "## tools\n\n[leaf](sub/yio.md#leaf)\n"),
+            ("sub/yio.md", "## group\n\n### leaf\n\n[deep](deep/yio.md)\n\n#### inner\n\n[more](more/yio.md)\n\n## other\n\n[skipped](skipped/yio.md)\n"),
+            ("sub/deep/yio.md", "## go\n"),
+            ("sub/more/yio.md", "## on\n"),
+        ];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let read = |path: &Path, mount: &[String]| {
+            let wanted = show(path);
+            seen.borrow_mut().push(format!("{wanted} under [{}]", mount.join(" ")));
+            let found = files.iter().find(|(name, _)| *name == wanted);
+            found
+                .map(|(_, source)| source.to_string())
+                .ok_or_else(|| ReadError::Io(io::Error::from(io::ErrorKind::NotFound)))
+        };
+        let root = load(Path::new("yio.md"), files[0].1, &read).unwrap();
+        let leaf = &root.subcommands[0].subcommands[0];
+        assert_eq!((leaf.name.as_str(), names(leaf)), ("leaf", vec!["go", "inner"]));
+        assert_eq!(
+            seen.into_inner(),
+            [
+                "sub/yio.md under [tools]",
+                "sub/deep/yio.md under [tools leaf]",
+                "sub/more/yio.md under [tools leaf inner]",
             ]
         );
     }

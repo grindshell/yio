@@ -53,7 +53,7 @@ Choose `.yio` when the plugin only reads files and shows something, because then
 | The built-in flags | `$YIO_HELP`, `$YIO_VERBOSE`, `$YIO_CACHE`, `$YIO_REMOVE_CACHE`, `$YIO_DRY_RUN`, `$YIO_VERSION` | `(env "YIO_HELP")` and so on, as the strings `"true"` and `"false"` |
 | The rest of the command line | `"$@"` | `(args)`, a list of strings |
 
-The rest of the command line is every word as typed, without the built-in flags: command names, their arguments, their own flags.
+The rest of the command line is every word as typed, without the built-in flags: command names, their arguments, their own flags. A flag that a command defines with a built-in's spelling, such as its own `-v`, is that command's flag: it is one of the words, and the built-in is not told.
 
 | Command line | The plugin is told |
 | --- | --- |
@@ -62,7 +62,7 @@ The rest of the command line is every word as typed, without the built-in flags:
 | `yio -V search --help file` | `search` `file` |
 | `yio build web -j 8` | `build` `web` `-j` `8` |
 
-Plugins run before the commands are known, so the words are not interpreted: a plugin is not told which are command names or whether the command exists.
+Plugins run before the commands are known for good, so the words are not interpreted: a plugin is not told which are command names or whether the command exists.
 
 In an embedded directory, a plugin is told only what follows the command its `yio.md` is embedded under. With `docs/yio.md` embedded under `## docs`, the plugins of `docs/` see `search file` for both `yio docs search file` from the root and `yio search file` inside `docs/`, and nothing for `yio build`.
 
@@ -151,6 +151,8 @@ The code block is needed: a command without one only prints its help. Keep it to
 [ "$#" -eq 0 ] || exit 0
 echo "On branch $(git branch --show-current)"
 ```
+
+It is run by the same bash as the code blocks. A file saved with Windows line endings works, but is handed to bash as text, so `BASH_SOURCE` is empty there. Use `$0`, or paths relative to the directory of the `yio.md`, to find things.
 
 ## The cache
 

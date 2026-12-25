@@ -16,7 +16,7 @@ Or build from source with a recent stable Rust:
 cargo install --git https://github.com/grindshell/yio
 ```
 
-`yio` runs scripts with the first `bash` on your `PATH`. On Windows that can be Git Bash or WSL.
+`yio` runs scripts with the first `bash` on your `PATH`. On Windows that can be Git Bash or WSL, and it is often WSL, whose launcher sits in a directory that comes early on `PATH`. To use another, set `YIO_BASH` to its full path, such as `C:\Program Files\Git\bin\bash.exe`.
 
 ## A first `yio.md`
 

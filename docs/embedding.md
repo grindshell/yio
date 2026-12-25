@@ -92,3 +92,5 @@ An embedded directory's `.yio/pre/` and `.yio/post/` plugins run when its `yio.m
 
 An embedded directory's plugins are told the part of the command line that follows the command its `yio.md` is embedded under. See "What plugins are told" in [plugins.md](plugins.md).
 
+A section is embedded without the headings above it in its own file, and the same goes for what it embeds in turn. With `[leaf](sub/yio.md#leaf)` under `## tools`, where `leaf` is an H3 under `## group` in `sub/yio.md`, the command is `yio tools leaf`. A file that `leaf` embeds is therefore under `tools leaf`, not `tools group leaf`, and its plugins are told what follows those two words.
+

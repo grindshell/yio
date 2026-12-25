@@ -54,6 +54,8 @@ The cache holds independent units. Each records the inputs it was computed from,
 
 A script's inputs always include its own file, so editing a plugin reruns it. An input that another already covers is dropped before storing: a file that was read needs no separate record of its size or of being a file.
 
+Only when the two agree, though. A script that measures a file and then writes it shorter, as one that rotates a log does, saw a size the file no longer has. That size stays among its inputs, so the result is not reused: the script runs again, sees the file as it is now, and the result of that run is the one that settles.
+
 Bash plugins have no unit. They can read anything, so they run every time.
 
 ## Dirtiness
@@ -157,7 +159,7 @@ The encoding is not what costs: decoding is a few tenths of a millisecond, and m
 
 Two things were done about that:
 
-- An input that another already covers is not stored. A file that was both measured and read was being checked twice.
+- An input that another already covers is not stored. A file that was both measured and read was being checked twice. (A size that differs from what was read or written is not covered, and is kept.)
 - A unit with 64 or more inputs is checked on up to eight threads. With 1000 lore files this took a cached run from 34 ms to 14.7 ms.
 
 One thing was measured and deliberately not done. On Windows, listing a directory returns each entry's size and modification time without a `stat` per file, which would cut the cost several times over. But those figures come from the directory's own records, which lag behind for a file that is still open for writing and are not updated for a file changed through another hard link. A check built on them could call a changed file unchanged, which breaks the one promise the cache makes.

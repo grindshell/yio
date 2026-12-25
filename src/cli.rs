@@ -34,6 +34,10 @@ pub struct Invocation<'a> {
     /// has one. The values are every argument left over after the others,
     /// which may be none.
     pub rest: Option<(&'a str, Vec<String>)>,
+    /// Which of the arguments, by position, were built-in flags and
+    /// nothing else: `--help`, or `-hV`, but not `-rV` where `-r` is the
+    /// command's own.
+    pub builtin_args: Vec<usize>,
 }
 
 impl Invocation<'_> {
@@ -73,13 +77,53 @@ impl Builtins {
     }
 }
 
-/// Finds the built-in flags on a command line by their spelling alone,
-/// without knowing the commands.
+/// What plugins are told about a command line.
+#[derive(Debug, PartialEq)]
+pub struct Told {
+    /// The built-in flags on it, which they get as `YIO_*` variables.
+    pub flags: Builtins,
+    /// Every other argument, in order.
+    pub words: Vec<String>,
+}
+
+/// Works out what plugins are told about `args`.
 ///
-/// Plugins run before `yio.md` is loaded, so what they are told about the
-/// run has to come from here. The proper parse happens later and can differ
-/// in one case: a command that defines a flag with a built-in's spelling.
-/// Then this still reports the built-in.
+/// Plugins run before the `yio.md` is loaded, and may even write it, so
+/// this cannot wait for the command tree they lead to. `root` is the tree
+/// as the files have it before any plugin has run, when there is one and it
+/// loads. Read against it, the command line means what it will mean later:
+/// a `-v` that the command defines for itself is that command's flag and
+/// one of the words, not `--version`. Without it, or when the command line
+/// does not fit it, the spelling is all there is to go by.
+pub fn told(args: &[String], root: Option<&Command>) -> Told {
+    if let Some(root) = root
+        && let Ok(invocation) = parse(root, args)
+    {
+        let kept = args.iter().enumerate().filter(|(at, _)| !invocation.builtin_args.contains(at));
+        return Told { flags: invocation.builtins, words: kept.map(|(_, arg)| arg.clone()).collect() };
+    }
+    Told { flags: scan(args), words: words(args) }
+}
+
+/// Whether an argument could be a built-in flag: it is spelled like one,
+/// or it is a group of short flags with the letter of one in it. When none
+/// is, the spelling already says all that the command tree could, and
+/// `told` needs no tree.
+pub fn mentions_builtin(args: &[String]) -> bool {
+    args.iter().take_while(|arg| *arg != "--").any(|arg| {
+        if arg.starts_with("--") {
+            return !spelled(arg).is_empty();
+        }
+        let letters = arg.strip_prefix('-').unwrap_or("");
+        letters.chars().any(|c| Builtin::ALL.into_iter().any(|builtin| builtin.short() == Some(c)))
+    })
+}
+
+/// Finds the built-in flags on a command line by their spelling alone,
+/// without knowing the commands. See `told`, which does better when it can.
+///
+/// The proper parse can differ in one case: a command that defines a flag
+/// with a built-in's spelling. This still reports the built-in.
 pub fn scan(args: &[String]) -> Builtins {
     let mut found = Builtins::default();
     for arg in args.iter().take_while(|arg| *arg != "--") {
@@ -138,12 +182,16 @@ pub fn parse<'a>(root: &'a Command, args: &[String]) -> Result<Invocation<'a>, S
         positionals: Vec::new(),
         given: Vec::new(),
         builtins: Builtins::default(),
+        builtin_args: Vec::new(),
     };
-    let mut args = args.iter().map(String::as_str);
+    // How many arguments have been taken, which a flag's value is one of.
+    let taken = std::cell::Cell::new(0);
+    let mut args = args.iter().map(String::as_str).inspect(|_| taken.set(taken.get() + 1));
     // Set by `--`: everything after it is a positional argument.
     let mut literal = false;
 
     while let Some(arg) = args.next() {
+        let at = taken.get() - 1;
         if literal {
             state.positionals.push(arg);
         } else if arg == "--" {
@@ -155,14 +203,21 @@ pub fn parse<'a>(root: &'a Command, args: &[String]) -> Result<Invocation<'a>, S
             };
             let label = format!("--{name}");
             let target = state.long(name).ok_or_else(|| state.unknown_flag(&label))?;
+            if matches!(target, Target::Builtin(_)) {
+                state.builtin_args.push(at);
+            }
             state.apply(target, &label, inline, &mut args)?;
         } else if arg.len() > 1 && arg.starts_with('-') {
             // One or more short flags: `-a`, `-abc`, `-j4`, `-j=4`, `-j 4`.
             let mut rest = &arg[1..];
+            state.builtin_args.push(at);
             while let Some(c) = rest.chars().next() {
                 rest = &rest[c.len_utf8()..];
                 let label = format!("-{c}");
                 let target = state.short(c).ok_or_else(|| state.unknown_flag(&label))?;
+                if matches!(target, Target::User(_)) {
+                    state.builtin_args.retain(|other| *other != at);
+                }
                 if let Some(value) = rest.strip_prefix('=') {
                     state.apply(target, &label, Some(value), &mut args)?;
                     break;
@@ -206,6 +261,8 @@ struct State<'a, 'b> {
     /// Values given for flags of `command`.
     given: Vec<(&'a Flag, String)>,
     builtins: Builtins,
+    /// See `Invocation::builtin_args`.
+    builtin_args: Vec<usize>,
 }
 
 impl<'a, 'b> State<'a, 'b> {
@@ -330,6 +387,7 @@ impl<'a, 'b> State<'a, 'b> {
             builtins: self.builtins,
             vars,
             rest,
+            builtin_args: self.builtin_args,
         })
     }
 
@@ -731,6 +789,42 @@ echo
         // Nothing after `--` is a flag, and the `--` is kept.
         assert_eq!(told("search -V -- --help -v"), "search -- --help -v");
         assert_eq!(told("search -"), "search -");
+    }
+
+    #[test]
+    fn what_plugins_are_told_follows_the_commands_when_they_are_known() {
+        let root = tree();
+        let both = |line: &str| {
+            let told = told(&args(line), Some(&root));
+            (told.flags, told.words.join(" "))
+        };
+        let none = Builtins::default();
+        // `leaf` has a `-v` of its own, so it is not `--version` there: the
+        // plugins run, and see it among the words.
+        assert_eq!(both("group leaf -v"), (none, "group leaf -v".to_string()));
+        assert_eq!(both("group -v"), (Builtins { version: true, ..none }, "group".to_string()));
+        // A group of short flags is a built-in only if all of it is.
+        assert_eq!(both("group leaf -vV"), (Builtins { verbose: true, ..none }, "group leaf -vV".to_string()));
+        assert_eq!(both("group leaf -hV"), (Builtins { help: true, verbose: true, ..none }, "group leaf".to_string()));
+        // What a string flag takes as its value is not a flag.
+        assert_eq!(both("build web -j --help"), (none, "build web -j --help".to_string()));
+        assert_eq!(both("build web --help -- -V"), (Builtins { help: true, ..none }, "build web -- -V".to_string()));
+
+        // A command line that does not fit the commands, and one read
+        // without them, go by the spelling.
+        let spelled = Told { flags: Builtins { version: true, ..none }, words: args("group leaf --nope") };
+        assert_eq!(told(&args("group leaf -v --nope"), Some(&root)), spelled);
+        assert_eq!(told(&args("group leaf -v --nope"), None), spelled);
+    }
+
+    #[test]
+    fn only_some_command_lines_could_hold_a_builtin_flag() {
+        for line in ["--help", "build -V", "build -rv", "x --cache=false", "-jh8"] {
+            assert!(mentions_builtin(&args(line)), "{line}");
+        }
+        for line in ["", "build web", "build -j 8 --release", "build -- --help -V", "help version", "-"] {
+            assert!(!mentions_builtin(&args(line)), "{line}");
+        }
     }
 
     #[test]
